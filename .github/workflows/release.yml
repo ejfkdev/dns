@@ -168,10 +168,29 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      # 附注 tag 的消息即手写的 release notes；默认 action 不会用它，这里显式取出。
+      - name: Checkout (for annotated tag message)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract annotated tag message as release notes
+        id: notes
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          {
+            echo 'body<<DNS_TAG_NOTES_EOF'
+            git tag -l --format='%(contents)' "$TAG"
+            echo 'DNS_TAG_NOTES_EOF'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.version }}
           name: dns ${{ steps.version.outputs.version }}
+          body: ${{ steps.notes.outputs.body }}
           generate_release_notes: true
           files: artifacts/*
