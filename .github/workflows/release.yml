@@ -27,10 +27,10 @@ jobs:
             runner: ubuntu-latest
             cross: true
           - target: x86_64-apple-darwin
-            runner: macos-14
+            runner: macos-15
             cross: true
           - target: aarch64-apple-darwin
-            runner: macos-14
+            runner: macos-15
             cross: false
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
