@@ -84,6 +84,31 @@ pub fn print_zh() {
     println!("仓库: https://github.com/ejfkdev/dns");
     println!();
     println!("\x1b[1m用法\x1b[0m:  dns [类型|域名|@服务器] ... [选项]");
+    println!("        dns <子命令> [选项]        # 每个子命令都有更详细的帮助");
+    println!();
+    println!("\x1b[1m子命令\x1b[0m（用 `dns <子命令> -h` 查看该子命令的完整说明与示例）:");
+    let subs = [
+        (
+            "scan",
+            "高速跨平台流式 DNS 扫描 / 子域名枚举（支持 {} / FUZZ 占位符、泛解析过滤、双维限速、动态调控）",
+        ),
+        (
+            "scan ctl",
+            "向运行中的 `dns scan` 任务实时追加目标/字典/DNS，或动态调整速率/带宽/并发",
+        ),
+        ("serve", "启动 HTTP REST API + OpenAPI 服务（xyz-rust）"),
+        ("mcp", "启动 MCP 工具服务器（供 AI 客户端调用）"),
+    ];
+    let max_sub = subs.iter().map(|(c, _)| c.chars().count()).max().unwrap_or(0);
+    for (name, desc) in &subs {
+        let pad = max_sub - name.chars().count();
+        println!("  \x1b[33m{}\x1b[0m{}  {}", name, " ".repeat(pad), desc);
+    }
+    println!();
+    println!("\x1b[1mAI Agent / 自动化\x1b[0m:");
+    println!("  dns --agent-help                输出机器可读 JSON：全部子命令索引 + 各自详细帮助的获取方式");
+    println!("  dns scan --agent-help           输出 `scan` 的完整选项、输出字段与示例（JSON）");
+    println!("  dns scan ctl --agent-help       输出 `scan ctl` 的完整子命令与选项（JSON）");
     println!();
     println!("\x1b[1m常用命令\x1b[0m:");
     let cmds = [
@@ -119,6 +144,22 @@ pub fn print_zh() {
         ("cat domains.txt | dns A --merge", "从管道读取域名 + 合并"),
         ("cat domains.txt | dns --csv", "从管道读取域名 + CSV 输出"),
         ("cat domains.txt | dns --json", "从管道读取域名 + JSON 输出"),
+        (
+            "dns scan -w dict.txt example.com --include-apex",
+            "高速子域名爆破 + 主域名探测（自动多级泛解析过滤）",
+        ),
+        (
+            "dns scan NS -d domains.txt -o ns.jsonl",
+            "千万级域名高速流式扫描（详见 dns scan -h）",
+        ),
+        (
+            "dns scan NS -d domains.txt --fields domain,values",
+            "自定义输出字段（顺序即输出顺序）",
+        ),
+        (
+            "dns scan --list-fields",
+            "列出全部可用输出字段及说明",
+        ),
         (
             "dns serve --xyz.addr 127.0.0.1:8080",
             "HTTP REST API + OpenAPI",
@@ -223,6 +264,31 @@ pub fn print_en() {
     println!("Repo: https://github.com/ejfkdev/dns");
     println!();
     println!("\x1b[1mUSAGE\x1b[0m:  dns [TYPE|DOMAIN|@SERVER] ... [OPTIONS]");
+    println!("        dns <SUBCOMMAND> [OPTIONS]   # every subcommand has its own detailed help");
+    println!();
+    println!("\x1b[1mSUBCOMMANDS\x1b[0m (run `dns <SUBCOMMAND> -h` for full details and examples):");
+    let subs = [
+        (
+            "scan",
+            "High-speed cross-platform streaming DNS scan / subdomain enumeration ({} / FUZZ placeholders, wildcard filtering, dual rate limits, live control)",
+        ),
+        (
+            "scan ctl",
+            "Live-control a running `dns scan`: add targets/words/resolvers, or hot-tune rate/bandwidth/concurrency",
+        ),
+        ("serve", "Start an HTTP REST API + OpenAPI server (xyz-rust)"),
+        ("mcp", "Start an MCP tool server (for AI clients)"),
+    ];
+    let max_sub = subs.iter().map(|(c, _)| c.chars().count()).max().unwrap_or(0);
+    for (name, desc) in &subs {
+        let pad = max_sub - name.chars().count();
+        println!("  \x1b[33m{}\x1b[0m{}  {}", name, " ".repeat(pad), desc);
+    }
+    println!();
+    println!("\x1b[1mAI AGENT / AUTOMATION\x1b[0m:");
+    println!("  dns --agent-help                Machine-readable JSON: subcommand index + how to fetch each detailed help");
+    println!("  dns scan --agent-help           Full options, output fields and examples for `scan` (JSON)");
+    println!("  dns scan ctl --agent-help       Full subcommands and options for `scan ctl` (JSON)");
     println!();
     println!("\x1b[1mCOMMON COMMANDS\x1b[0m:");
     let cmds = [
@@ -277,6 +343,22 @@ pub fn print_en() {
         (
             "cat domains.txt | dns --json",
             "Read domains from pipe + JSON output",
+        ),
+        (
+            "dns scan -w dict.txt example.com --include-apex",
+            "High-speed subdomain + apex scan w/ wildcard filter",
+        ),
+        (
+            "dns scan NS -d domains.txt -o ns.jsonl",
+            "Million-scale streaming DNS scan (see dns scan -h)",
+        ),
+        (
+            "dns scan NS -d domains.txt --fields domain,values",
+            "Custom output fields (order = output order)",
+        ),
+        (
+            "dns scan --list-fields",
+            "List all available output fields with descriptions",
         ),
         (
             "dns serve --xyz.addr 127.0.0.1:8080",
@@ -390,4 +472,170 @@ pub fn print_en() {
     }
     println!();
     print_config_path_en();
+}
+
+// ───────────────────── 机器可读帮助（供 AI Agent 自主发现与调用） ─────────────────────
+
+/// 把 clap `Command` 的全部参数自省为 JSON 数组（含长/短选项、别名、取值、默认值、说明）。
+pub fn clap_args_to_json(cmd: &clap::Command) -> Vec<serde_json::Value> {
+    use clap::ArgAction;
+    cmd.get_arguments()
+        .filter(|a| {
+            !matches!(
+                a.get_id().as_str(),
+                "help" | "version" | "agent-help" | "list-fields"
+            )
+        })
+        .map(|a| {
+            let mut o = serde_json::Map::new();
+            o.insert("name".into(), a.get_id().to_string().into());
+            if let Some(l) = a.get_long() {
+                o.insert("long".into(), format!("--{l}").into());
+            }
+            if let Some(sh) = a.get_short() {
+                o.insert("short".into(), format!("-{sh}").into());
+            }
+            if let Some(al) = a.get_visible_aliases() {
+                let aliases: Vec<String> = al.iter().map(|s| format!("--{s}")).collect();
+                if !aliases.is_empty() {
+                    o.insert("aliases".into(), aliases.into());
+                }
+            }
+            let positional = a.is_positional();
+            if positional {
+                o.insert("positional".into(), true.into());
+            }
+            let takes_value = !matches!(
+                a.get_action(),
+                ArgAction::SetTrue | ArgAction::Count | ArgAction::Help | ArgAction::Version
+            );
+            o.insert("takes_value".into(), takes_value.into());
+            if let Some(vn) = a.get_value_names() {
+                let names: Vec<String> = vn.iter().map(|n| n.as_str().to_string()).collect();
+                if !names.is_empty() {
+                    o.insert("value_name".into(), names.join(" ").into());
+                }
+            }
+            let defaults: Vec<String> = a
+                .get_default_values()
+                .iter()
+                .map(|v| v.to_string_lossy().into_owned())
+                .collect();
+            if !defaults.is_empty() {
+                o.insert("default".into(), defaults.join(", ").into());
+            }
+            if let Some(h) = a.get_help() {
+                o.insert("description".into(), h.to_string().into());
+            }
+            if a.is_required_set() {
+                o.insert("required".into(), true.into());
+            }
+            serde_json::Value::Object(o)
+        })
+        .collect()
+}
+
+/// 把 clap `Command`（含子命令树）自省为 JSON 对象。
+pub fn clap_command_to_json(cmd: &clap::Command) -> serde_json::Value {
+    let mut root = serde_json::Map::new();
+    root.insert("name".into(), cmd.get_name().to_string().into());
+    if let Some(about) = cmd.get_about() {
+        root.insert("about".into(), about.to_string().into());
+    }
+    if let Some(long_about) = cmd.get_long_about() {
+        root.insert("long_about".into(), long_about.to_string().into());
+    }
+    root.insert("options".into(), clap_args_to_json(cmd).into());
+
+    let subs: Vec<serde_json::Value> = cmd.get_subcommands().map(clap_command_to_json).collect();
+    if !subs.is_empty() {
+        root.insert("subcommands".into(), subs.into());
+    }
+    serde_json::Value::Object(root)
+}
+
+/// 顶层 `dns --agent-help`：全部子命令索引 + 各自详细帮助的获取方式。
+pub fn agent_help_json() -> serde_json::Value {
+    serde_json::json!({
+        "name": "dns",
+        "version": env!("CARGO_PKG_VERSION"),
+        "repository": "https://github.com/ejfkdev/dns",
+        "description": "Multi-server concurrent DNS query CLI, plus a high-speed cross-platform streaming DNS scanner / subdomain enumerator.",
+        "usage": [
+            "dns [TYPE|DOMAIN|@SERVER] ... [OPTIONS]",
+            "dns <SUBCOMMAND> [OPTIONS]"
+        ],
+        "discovery": {
+            "human_help": "dns -h",
+            "machine_help": "dns --agent-help",
+            "subcommand_human_help_pattern": "dns <SUBCOMMAND> -h",
+            "subcommand_machine_help_pattern": "dns <SUBCOMMAND> --agent-help",
+            "note": "Every subcommand supports both -h (human) and --agent-help (JSON). Agents should read --agent-help before invoking."
+        },
+        "default_behavior": {
+            "command": "dns <TYPE> <DOMAIN> [@SERVER] ...",
+            "description": "Without a subcommand, dns queries ALL record types from ALL built-in DNS servers concurrently, deduplicates results and highlights differences across servers.",
+            "record_types": "A AAAA CNAME MX NS TXT SOA SRV CAA PTR HINFO DNSKEY DS RRSIG NSEC TLSA SVCB HTTPS and all other RFC types",
+            "server_syntax": ["8.8.8.8", "8.8.8.8:5353", "tls://1.1.1.1", "quic://1.1.1.1", "https://doh.pub/dns-query", "http://119.29.29.29/d"],
+            "output_formats": ["default (TTY colored)", "--short", "--json", "--yaml", "--csv", "--merge"]
+        },
+        "subcommands": [
+            {
+                "name": "scan",
+                "aliases": ["brute"],
+                "summary": "High-speed cross-platform streaming DNS scan / subdomain enumeration.",
+                "human_help": "dns scan -h",
+                "machine_help": "dns scan --agent-help",
+                "capabilities": [
+                    "stream 10M+ domain lists with O(1) memory",
+                    "subdomain brute-force via -w wordlist",
+                    "{} and FUZZ placeholders (e.g. \"a.{}.b.com\")",
+                    "--include-apex to also probe the apex domain",
+                    "multi-type queries (e.g. NS, or A,AAAA,MX)",
+                    "multi-level wildcard filtering with dangling-CNAME preservation",
+                    "streaming output: plain / jsonl / csv, custom fields via --fields",
+                    "dual rate ceilings (--rate PPS, -b/--up-rate bandwidth) with auto governor",
+                    "live control via --control + `dns scan ctl`",
+                    "native batch I/O on Linux (sendmmsg), macOS (sendmsg_x), Windows (Winsock RIO), with unprivileged fallback"
+                ]
+            },
+            {
+                "name": "scan ctl",
+                "aliases": ["scan control"],
+                "summary": "Live-control a running `dns scan` task.",
+                "human_help": "dns scan ctl -h",
+                "machine_help": "dns scan ctl --agent-help",
+                "requires": "the running scan must have been started with --control",
+                "capabilities": [
+                    "add targets / words / resolvers / record types on the fly",
+                    "orthogonal backfill: newly added words are re-scanned against all known targets",
+                    "hot-tune rate / bandwidth / concurrency",
+                    "pause / resume / stop",
+                    "watch files for appended lines"
+                ]
+            },
+            {
+                "name": "serve",
+                "summary": "Start an HTTP REST API + OpenAPI server (xyz-rust).",
+                "human_help": "dns serve --help",
+                "example": "dns serve --xyz.addr 127.0.0.1:8080",
+                "endpoints": ["/dns/query", "/dns/lookup", "/dns/axfr", "/dns/scan", "/healthz"]
+            },
+            {
+                "name": "mcp",
+                "summary": "Start an MCP tool server for AI clients (stdio transport).",
+                "human_help": "dns mcp --help",
+                "example": "dns mcp stdio",
+                "tools": ["dns.query", "dns.lookup", "dns.axfr", "dns.scan"]
+            }
+        ]
+    })
+}
+
+/// 打印顶层 `--agent-help` JSON。
+pub fn print_agent_help() {
+    match serde_json::to_string_pretty(&agent_help_json()) {
+        Ok(s) => println!("{s}"),
+        Err(e) => eprintln!("failed to render agent help: {e}"),
+    }
 }

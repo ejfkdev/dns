@@ -749,6 +749,11 @@ fn rdata_matches_type(rdata: &RData, rt: RecordType) -> bool {
     }
 }
 
+/// 把 `RData` 格式化成单行可读字符串（供 resolver 与 scan 共用）。
+pub(crate) fn format_rdata_for_scan(rdata: &RData, rt: RecordType) -> String {
+    format_rdata(rdata, rt)
+}
+
 /// 把 `RData` 格式化成单行可读字符串。
 fn format_rdata(rdata: &RData, rt: RecordType) -> String {
     match (rdata, rt) {

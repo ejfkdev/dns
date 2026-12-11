@@ -5,10 +5,10 @@
 //! - verbose：去重后标注一致数 (N/M)；额外显示各服务器耗时。
 //! - JSON：完整多服务器明细，不去重。
 
-use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 
 use colored::Colorize;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 use crate::cli::ColorMode;
@@ -89,43 +89,44 @@ struct AggregatedEntry {
     ttl: u32,
 }
 
-/// 对一个类型的所有服务器结果做汇总去重。
+/// 对一个类型的所有服务器结果做汇总去重（O(N) 保序，零多余拷贝）。
 fn aggregate(type_result: &TypeResult) -> (Vec<AggregatedEntry>, usize, bool) {
     let total_servers = type_result.server_results.len();
-    // value → (出现次数, ttl)
-    let mut map: HashMap<String, (usize, u32)> = HashMap::new();
-    let mut order: Vec<String> = Vec::new();
+    let mut map: FxHashMap<&str, usize> = FxHashMap::default();
+    let mut entries: Vec<AggregatedEntry> = Vec::new();
     for sr in &type_result.server_results {
         for rec in &sr.records {
-            let entry = map.entry(rec.value.clone()).or_insert((0, rec.ttl));
-            entry.0 += 1;
-            if !order.contains(&rec.value) {
-                order.push(rec.value.clone());
+            if let Some(&idx) = map.get(rec.value.as_str()) {
+                entries[idx].count += 1;
+            } else {
+                let idx = entries.len();
+                map.insert(rec.value.as_str(), idx);
+                entries.push(AggregatedEntry {
+                    value: rec.value.clone(),
+                    count: 1,
+                    ttl: rec.ttl,
+                });
             }
         }
     }
-    let entries: Vec<AggregatedEntry> = order
-        .iter()
-        .map(|v| {
-            let (count, ttl) = map[v];
-            AggregatedEntry {
-                value: v.clone(),
-                count,
-                ttl,
-            }
-        })
-        .collect();
 
-    // 差异判断：是否所有返回了记录的服务器，其值集都相同。
-    let mut value_sets: Vec<std::collections::HashSet<String>> = Vec::new();
+    // 差异判断：使用零拷贝 &str 集合比对各服务器返回的值集是否一致
+    let mut baseline: Option<FxHashSet<&str>> = None;
+    let mut has_diff = false;
     for sr in &type_result.server_results {
         if sr.error.is_none() {
-            let set: std::collections::HashSet<String> =
-                sr.records.iter().map(|r| r.value.clone()).collect();
-            value_sets.push(set);
+            let set: FxHashSet<&str> =
+                sr.records.iter().map(|r| r.value.as_str()).collect();
+            match &baseline {
+                None => baseline = Some(set),
+                Some(first) if *first != set => {
+                    has_diff = true;
+                    break;
+                }
+                Some(_) => {}
+            }
         }
     }
-    let has_diff = !value_sets.is_empty() && value_sets.iter().any(|s| *s != value_sets[0]);
 
     (entries, total_servers, has_diff)
 }
@@ -135,16 +136,11 @@ fn should_hide(type_result: &TypeResult, hide_empty: bool) -> bool {
     if !hide_empty {
         return false;
     }
-    // 无记录或全出错 → 隐藏（包括单类型返回 NXDOMAIN 的情况，
-    // 这表示该类型无记录而非域名不存在；真正的域名不存在由 all_nxdomain 检查处理）
+    // 无记录（含全出错或单类型返回 NXDOMAIN）→ 隐藏
     type_result
         .server_results
         .iter()
-        .all(|sr| sr.records.is_empty() && sr.error.is_some())
-        || type_result
-            .server_results
-            .iter()
-            .all(|sr| sr.records.is_empty())
+        .all(|sr| sr.records.is_empty())
 }
 
 // ───────────────────── --merge（多域名合并） ─────────────────────

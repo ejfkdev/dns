@@ -1,6 +1,6 @@
 [package]
 name = "dns"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Multi-server DNS query tool (concurrent, all record types, DoT/DoH/DoQ/HTTPDNS)"
 license = "MIT"
@@ -14,19 +14,36 @@ path = "src/main.rs"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 colored = "3"
-dirs = "6"
-futures = { version = "0.3", features = ["futures-executor"] }
+crossbeam-channel = "0.5"
+ctrlc = "3"
+dirs = "7"
+futures = { version = "0.3", default-features = false, features = ["alloc"] }
 hickory-net = { version = "0.26", features = ["dnssec-ring"] }
 hickory-proto = { version = "0.26", features = ["dnssec-ring"] }
 hickory-resolver = { version = "0.26", features = ["tokio", "dnssec-ring", "tls-ring", "https-ring", "webpki-roots", "quic-ring"] }
 idna = "1"
+libc = "0.2"
+mio = { version = "1", features = ["net", "os-poll"] }
+parking_lot = "0.13"
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "rustls"] }
+rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+smallvec = "1"
+socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 toml = "1"
-url = "2.5.8"
+url = "2.5.9"
 xyz-rust = { git = "https://github.com/ejfkdev/xyz-rust.git", features = ["cli", "http", "mcp"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
 
 # dev profile: 快速编译（跳过优化、单 codegen-unit、增量编译）
 [profile.dev]
@@ -35,10 +52,10 @@ codegen-units = 256
 debug = false          # 不生成 debug 信息（减少编译时间）
 incremental = true
 
-# release profile: 最小体积
+# release profile: 最高吞吐量与 SIMD 向量化（配合 strip/LTO/UPX 兼顾小体积）
 [profile.release]
-opt-level = "z"         # 最小体积优化
-lto = true              # 链接时优化
-codegen-units = 1       # 单 codegen-unit（更好优化，更慢编译）
+opt-level = 2           # 均衡：接近 opt-level=3 的热路径性能，体积显著小于 3
+lto = true              # 链接时跨 crate 全局内联优化
+codegen-units = 1       # 单 codegen-unit（更好优化）
 strip = true            # 去除符号
-panic = "abort"         # 减小 unwind 代码
+panic = "abort"         # 减小 unwind 代码与分支开销

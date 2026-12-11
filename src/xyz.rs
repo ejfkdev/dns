@@ -62,6 +62,15 @@ pub fn try_xyz_dispatch(args: &[String]) -> bool {
                 })
                 .http(HTTPHints { method: "POST".into(), path: "/dns/axfr".into(), ..Default::default() })
                 .mcp(MCPHints { annotations: vec!["read".into(), "title:DNS AXFR".into()], ..Default::default() }),
+            &define("dns.scan", scan)
+                .summary("High-speed batch DNS scan & subdomain enumeration")
+                .description("High-speed batch DNS resolution and subdomain discovery supporting {} / FUZZ placeholders, apex probing, multi-type queries, and multi-level wildcard filtering.")
+                .cli(CliHints {
+                    usage: "scan <targets>".into(),
+                    ..Default::default()
+                })
+                .http(HTTPHints { method: "POST".into(), path: "/dns/scan".into(), ..Default::default() })
+                .mcp(MCPHints { annotations: vec!["read".into(), "title:DNS High-Speed Scan".into()], ..Default::default() }),
         ])
         .run();
     #[allow(unreachable_code)]
@@ -160,6 +169,47 @@ struct AxfrArgs {
     timeout: i64,
 }
 
+#[derive(XyzArgs)]
+struct ScanApiArgs {
+    #[xyz(
+        desc = "Comma or newline separated target domains or {} / FUZZ patterns",
+        required,
+        validate = "min=3"
+    )]
+    targets: String,
+    #[xyz(desc = "Comma-separated record types (e.g. A, NS, AAAA). Default: A", default = "A")]
+    record_types: String,
+    #[xyz(desc = "Optional comma or newline separated subdomain words")]
+    words: String,
+    #[xyz(desc = "Use built-in top subdomain dictionary")]
+    builtin_words: bool,
+    #[xyz(desc = "Also probe the apex/main domain itself")]
+    include_apex: bool,
+    #[xyz(desc = "Custom DNS servers (comma-separated IPs)")]
+    server: String,
+    #[xyz(desc = "Enable multi-level wildcard filtering", default = "true")]
+    wildcard_filter: bool,
+}
+
+#[derive(Serialize, XyzOutput)]
+struct ScanApiHit {
+    domain: String,
+    #[serde(rename = "type")]
+    rtype: String,
+    records: Vec<String>,
+    ttl: u32,
+}
+
+#[derive(Serialize, XyzOutput)]
+struct ScanApiResult {
+    io_backend: String,
+    total_domains: u64,
+    total_queries: u64,
+    wildcard_dropped: u64,
+    elapsed_ms: u64,
+    hits: Vec<ScanApiHit>,
+}
+
 // ---- handlers ----
 
 fn query(_ctx: &Ctx, in_: &QueryArgs) -> errs::Result<QueryResult> {
@@ -182,13 +232,13 @@ fn query(_ctx: &Ctx, in_: &QueryArgs) -> errs::Result<QueryResult> {
 
     let domain = in_.domain.clone();
     let timeout = in_.timeout as u64;
-    let server_ref = server_spec.map(|s| s);
+    let server_ref = server_spec;
 
     let result = run_async(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        let spec_slice = server_ref.as_ref().map(|s| std::slice::from_ref(s));
+        let spec_slice = server_ref.as_ref().map(std::slice::from_ref);
         rt.block_on(resolver::query_all(
             &domain, &types, spec_slice, timeout, true, false, false,
         ))
@@ -220,7 +270,7 @@ fn lookup(_ctx: &Ctx, in_: &LookupArgs) -> errs::Result<LookupResult> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        let spec_slice = server_ref.as_ref().map(|s| std::slice::from_ref(s));
+        let spec_slice = server_ref.as_ref().map(std::slice::from_ref);
         rt.block_on(resolver::query_all(
             &domain, &types, spec_slice, timeout, false, false, false,
         ))
@@ -260,7 +310,7 @@ fn axfr(_ctx: &Ctx, in_: &AxfrArgs) -> errs::Result<QueryResult> {
             crate::resolver::ServerSpec::udp("custom", server.parse()?)
         };
 
-        Ok(rt.block_on(resolver::query_axfr(&domain, ns_spec, timeout))?)
+        rt.block_on(resolver::query_axfr(&domain, ns_spec, timeout))
     })
     .map_err(|e| {
         let msg = e.to_string();
@@ -274,6 +324,165 @@ fn axfr(_ctx: &Ctx, in_: &AxfrArgs) -> errs::Result<QueryResult> {
     })?;
 
     Ok(to_query_result(result))
+}
+
+fn scan(_ctx: &Ctx, in_: &ScanApiArgs) -> errs::Result<ScanApiResult> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let qtypes = crate::scan::parse_qtypes(std::slice::from_ref(&in_.record_types), &[])
+        .map_err(|e| errs::new(errs::Kind::InvalidInput, e.to_string()))?;
+
+    let cli_servers: Vec<String> = if in_.server.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![in_.server.clone()]
+    };
+    let (resolvers, use_ipv6) =
+        crate::scan::input::load_resolvers(&[], &cli_servers, None, false, false)
+            .map_err(|e| errs::new(errs::Kind::InvalidInput, e.to_string()))?;
+    let trusted_resolvers = crate::scan::input::load_trusted_resolvers(&[], &[], use_ipv6)
+        .map_err(|e| errs::new(errs::Kind::Internal, e.to_string()))?;
+
+    let inline_targets: Vec<String> = in_
+        .targets
+        .split([',', '\n', '\r'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if inline_targets.is_empty() {
+        return Err(errs::new(errs::Kind::InvalidInput, "targets cannot be empty"));
+    }
+
+    let tmp_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let out_path = std::env::temp_dir().join(format!("dns_xyz_scan_{tmp_id}.jsonl"));
+    let mut words_path_opt = None;
+    let mut wordlist_files = Vec::new();
+    if !in_.words.trim().is_empty() {
+        let wp = std::env::temp_dir().join(format!("dns_xyz_words_{tmp_id}.txt"));
+        let normalized_words = in_
+            .words
+            .split([',', '\n', '\r'])
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&wp, normalized_words)
+            .map_err(|e| errs::new(errs::Kind::Internal, e.to_string()))?;
+        wordlist_files.push(wp.to_string_lossy().to_string());
+        words_path_opt = Some(wp);
+    }
+
+    let has_sub = !wordlist_files.is_empty()
+        || in_.builtin_words
+        || inline_targets
+            .iter()
+            .any(|t| t.contains("{}") || t.contains("FUZZ"));
+
+    let target_cfg = crate::scan::input::TargetGenConfig {
+        inline_targets,
+        domain_files: Vec::new(),
+        read_stdin_targets: false,
+        wordlist_files,
+        use_builtin_wordlist: in_.builtin_words,
+        include_apex: in_.include_apex,
+        tag_zone_for_plain_list: in_.wildcard_filter && !has_sub,
+        only_ptr: qtypes.len() == 1 && qtypes[0] == crate::scan::wire::TYPE_PTR,
+    };
+
+    let output_cfg = crate::scan::output::ScanOutputConfig {
+        output_file: Some(out_path.to_string_lossy().to_string()),
+        tee_stdout: false,
+        format: crate::scan::output::ScanFormat::Jsonl,
+        content_mode: crate::scan::output::ContentMode::DomainAndValues,
+        row_mode: crate::scan::output::RowMode::Grouped,
+        fields: None,
+        value_sep: ",".to_string(),
+        field_sep: "\t".to_string(),
+        show_type: true,
+        show_ttl: true,
+        csv_header: false,
+        unique_lines: false,
+    };
+
+    let engine_cfg = crate::scan::engine::ScanEngineConfig {
+        qtypes,
+        resolvers,
+        trusted_resolvers,
+        initial_resolver_files: Vec::new(),
+        use_ipv6,
+        io_mode: crate::scan::io::IoMode::Auto,
+        threads: 2,
+        sockets_per_thread: 2,
+        concurrency: 1024,
+        max_pps: 0,
+        max_up_bps: 0,
+        control_bind: None,
+        keep_alive: false,
+        watch_files: false,
+        adaptive: true,
+        timeout_ms: 1200,
+        retries: 2,
+        bit0x20: true,
+        force_edns0: false,
+        auto_rate: true,
+        verify_ip: false,
+        include_cname: false,
+        wildcard_filter: in_.wildcard_filter && has_sub,
+        wildcard_tests: 3,
+        verify_trusted: false,
+        quiet: true,
+        verbose: false,
+    };
+
+    let summary = crate::scan::engine::execute_scan(
+        engine_cfg,
+        target_cfg,
+        output_cfg,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .map_err(|e| errs::new(errs::Kind::Internal, e.to_string()))?;
+
+    let mut hits = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(&out_path) {
+        for line in text.lines() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                let domain = v["domain"].as_str().unwrap_or_default().to_string();
+                let rtype = v["type"].as_str().unwrap_or_default().to_string();
+                let ttl = v["ttl"].as_u64().unwrap_or(0) as u32;
+                let records = v["records"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                hits.push(ScanApiHit {
+                    domain,
+                    rtype,
+                    records,
+                    ttl,
+                });
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&out_path);
+    if let Some(wp) = words_path_opt {
+        let _ = std::fs::remove_file(wp);
+    }
+
+    Ok(ScanApiResult {
+        io_backend: summary.io_backend,
+        total_domains: summary.total_domains,
+        total_queries: summary.total_queries,
+        wildcard_dropped: summary.wildcard_dropped,
+        elapsed_ms: summary.elapsed.as_millis() as u64,
+        hits,
+    })
 }
 
 // ---- helpers ----

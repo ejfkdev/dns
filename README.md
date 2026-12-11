@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 中文
 
-v0.1.0 — 向多个 DNS 服务器并发查询所有记录类型并汇总的命令行工具，用 Rust 编写。
+v0.4.0 — 向多个 DNS 服务器并发查询所有记录类型并汇总的命令行工具 + 高速跨平台流式 DNS 扫描器，用 Rust 编写。
 
 仓库：https://github.com/ejfkdev/dns
 
@@ -194,6 +194,94 @@ cat domains.txt | dns A --merge    # 从管道读取域名 + 合并
 cat domains.txt | dns --csv        # 从管道读取域名 + CSV 输出
 cat domains.txt | dns --json       # 从管道读取域名 + JSON 输出
 ```
+
+## 高速扫描子命令 `dns scan`
+
+`dns scan` 是内置的**高性能跨平台流式 DNS 扫描 / 子域名枚举引擎**（Linux / macOS / Windows 原生批量内核加速，无需安装 Npcap 或 root/Admin 权限）。
+
+```sh
+# 千万级域名流式查 NS（O(1) 内存），结果实时写入 JSONL
+dns scan NS -d 10m_domains.txt -r resolvers.txt -o ns.jsonl
+
+# 子域名爆破 + 同时探测主域名本身（自动开启多级泛解析过滤）
+dns scan -w dict.txt example.com --include-apex -o subs.jsonl
+
+# {} 与 FUZZ 占位符（任意位置、可多个）
+dns scan -w dict.txt "a.{}.b.com" -o hits.csv
+dns scan -w dict.txt "api-FUZZ.prod.b.com" --include-apex
+
+# 一行一个结果 / 只保存纯结果 / 流式去重
+dns scan A AAAA -d targets.txt -o ips.txt --values-only -1 -u
+```
+
+### 自定义输出字段 `--fields`
+
+三种格式（plain / csv / jsonl）都按字段列表渲染，**顺序即输出顺序**：
+
+```sh
+dns scan --list-fields                                  # 查看全部可用字段
+dns scan NS -d domains.txt --fields domain,values       # 域名 + 结果
+dns scan NS -d domains.txt --fields values              # 只要结果，不含域名
+dns scan NS -d domains.txt --fields domain              # 只要域名
+dns scan NS -d domains.txt --fields domain,type,ttl,values,resolver
+dns scan A  -d domains.txt --jsonl --fields domain,values,ttl,rcode
+dns scan NS -d domains.txt --csv --fields domain,values --sep ';'
+```
+
+可用字段：`domain` `type` `value` `values` `ttl` `cname` `rcode` `resolver` `count`
+（`value` 单数会自动切换为「一行一个结果」；`values` 复数保持同行聚合）。
+不指定 `--fields` 时行为与旧版开关（`--values-only` / `--domains-only` / `--show-type` / `--ttl`）完全一致。
+
+### 智能限速：`--rate` / `-b` 只是上限
+
+```sh
+dns scan -d roots.txt -w dict.txt --rate 50k -b 20Mbps -o live.jsonl
+```
+
+`--rate`（每秒次数）与 `-b/--up-rate`（上行流量，按含以太网+IP+UDP 头的真实物理帧计量）是**硬上限而非目标**。
+全局自适应调节器只会在上限之下运行，仅在检测到明确拥塞时降速：内核发送队列满、解析器限流（`SERVFAIL`/`REFUSED`/`NOTIMP`）、丢包显著高于已学习的固有基线。
+`--no-auto-rate` 可关闭调节器（此时两个参数作为固定速率）。
+
+### 运行时动态调控 `dns scan ctl`
+
+```sh
+dns scan -d roots.txt -w dict.txt --control --keep-alive -o live.jsonl   # 终端 1
+
+dns scan ctl status                                  # 终端 2：实时进度 / QPS / 上行带宽 / 调节器状态
+dns scan ctl add-targets newcorp.com -f more.txt    # 动态追加目标（自动 × 现有全量字典）
+dns scan ctl add-words k8s-admin -f words.txt       # 动态追加字典（默认对历史目标正交补扫）
+dns scan ctl add-resolvers 9.9.9.9 -f dns.txt       # 动态追加 DNS 服务器（自动洗池）
+dns scan ctl add-types AAAA TXT                     # 动态追加记录类型
+dns scan ctl rate --rate 10k --up-rate 5Mbps -c 4096  # 热调速率 / 带宽 / 并发
+dns scan ctl pause | resume | stop                  # 暂停 / 恢复 / 排空后优雅退出
+```
+
+也可以用 `--watch-files` 直接往原文件追加（`echo xxx >> targets.txt` 即自动增量扫描）。
+
+### AI Agent / 自动化
+
+```sh
+dns --agent-help            # 机器可读 JSON：全部子命令索引 + 各自详细帮助的获取方式
+dns scan --agent-help       # scan 的完整选项 / 输出字段 / 示例（选项由 clap 自动自省）
+dns scan ctl --agent-help   # ctl 的全部子命令与选项
+```
+
+### 跨平台 I/O 后端（三级自动降级）
+
+| 层级 | 条件 | 实现 |
+| :--- | :--- | :--- |
+| 特权增强 | root / `CAP_NET_ADMIN` / Windows 管理员 | 抬高 `RLIMIT_NOFILE`、Linux `SO_RCVBUFFORCE` 16MB 套接字缓冲 |
+| 原生批量（默认） | 无需任何特权 | Linux `sendmmsg`/`recvmmsg`、macOS `sendmsg_x`/`recvmsg_x`、Windows Winsock RIO |
+| 通用兜底 | `--io-mode portable` 或系统调用受限 | `mio` 非阻塞循环排空（遇到 `ENOSYS`/`EPERM` 自动无感降级） |
+
+### 子命令
+
+| 子命令 | 说明 | 详细帮助 |
+| :--- | :--- | :--- |
+| `scan`（别名 `brute`） | 高速流式 DNS 扫描 / 子域名枚举 | `dns scan -h` |
+| `scan ctl` | 运行时动态调控运行中的扫描任务 | `dns scan ctl -h` |
+| `serve` | HTTP REST API + OpenAPI | `dns serve --help` |
+| `mcp` | MCP 工具服务器（供 AI 客户端调用） | `dns mcp --help` |
 
 ### 特殊关键字（与 RFC 记录类型区分）
 

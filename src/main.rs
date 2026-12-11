@@ -7,6 +7,7 @@ mod httpdns;
 mod output;
 mod record_types;
 mod resolver;
+mod scan;
 mod servers;
 mod xyz;
 
@@ -23,6 +24,17 @@ use resolver::{Protocol, ServerSpec};
 
 fn main() -> Result<()> {
     let raw_args: Vec<String> = std::env::args().collect();
+
+    // 拦截 scan/brute 高速扫描子命令（内部自带双语 -h/--help 与 --agent-help 处理）
+    if scan::try_scan_dispatch(&raw_args)? {
+        return Ok(());
+    }
+
+    // 拦截顶层 --agent-help：机器可读 JSON（全部子命令索引），供 AI Agent 自主发现
+    if raw_args.iter().any(|a| a == "--agent-help" || a == "--help-json") {
+        help::print_agent_help();
+        return Ok(());
+    }
 
     // 拦截 -h/--help：显示中英文双语帮助（含示例）
     help::check_help(&raw_args);
@@ -214,7 +226,7 @@ fn main() -> Result<()> {
                 json: args.json,
                 verbose,
                 ttl,
-                short: short,
+                short,
                 color: args.color,
                 yaml: args.yaml,
                 csv: args.csv,
@@ -250,7 +262,7 @@ fn main() -> Result<()> {
             csv: args.csv,
             verbose,
             ttl,
-            short: short,
+            short,
             color: args.color,
         };
         output::print_merged(&all_results, &opts);
@@ -277,7 +289,7 @@ fn main() -> Result<()> {
             csv: args.csv,
             verbose,
             ttl,
-            short: short,
+            short,
             color: args.color,
         };
 

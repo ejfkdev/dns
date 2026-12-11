@@ -7,11 +7,27 @@
 //! 2. 腾讯私有 HTTPDNS：`?dn=DOMAIN&type=TYPE` → 纯文本 IP;IP 分号分隔
 //!    （119.29.29.29 等）
 
+use std::fmt::Write as _;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use hickory_proto::rr::RecordType;
 
 use crate::resolver::RecordEntry;
+
+/// 全局复用的 HTTP/2 连接池客户端（消除每次单记录类型查询重复握手与初始化根证书库的开销）。
+fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .pool_max_idle_per_host(16)
+                .build()
+                .map_err(|e| format!("HTTP 客户端构造失败: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 /// HTTPDNS 查询结果。
 pub struct HttpDnsResult {
@@ -32,15 +48,13 @@ pub async fn query(
     timeout_secs: u64,
 ) -> HttpDnsResult {
     let start = Instant::now();
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-    {
+    let req_timeout = Duration::from_secs(timeout_secs.max(1));
+    let client = match shared_http_client() {
         Ok(c) => c,
         Err(e) => {
             return HttpDnsResult {
                 records: vec![],
-                error: Some(format!("HTTP 客户端构造失败: {e}")),
+                error: Some(e),
                 elapsed_ms: start.elapsed().as_millis(),
             };
         }
@@ -49,22 +63,16 @@ pub async fn query(
     let rt_name = record_type.to_string();
 
     // ── 策略 1：DoH JSON 格式（RFC 8444 Google JSON）──
-    match try_doh_json(&client, base_url, domain, &rt_name).await {
-        Ok(recs) => {
-            return HttpDnsResult {
-                records: recs,
-                error: None,
-                elapsed_ms: start.elapsed().as_millis(),
-            };
-        }
-        Err(e) => {
-            // DoH JSON 失败，继续尝试私有格式
-            let _ = e; // 记录但不中断
-        }
+    if let Ok(recs) = try_doh_json(client, base_url, domain, &rt_name, req_timeout).await {
+        return HttpDnsResult {
+            records: recs,
+            error: None,
+            elapsed_ms: start.elapsed().as_millis(),
+        };
     }
 
     // ── 策略 2：腾讯私有 HTTPDNS 格式 ──
-    match try_tencent_httpdns(&client, base_url, domain, &rt_name).await {
+    match try_tencent_httpdns(client, base_url, domain, &rt_name, req_timeout).await {
         Ok(recs) => HttpDnsResult {
             records: recs,
             error: None,
@@ -87,11 +95,13 @@ async fn try_doh_json(
     base_url: &str,
     domain: &str,
     rt_name: &str,
+    timeout: Duration,
 ) -> Result<Vec<RecordEntry>, String> {
     let url = build_url(base_url, &[("name", domain), ("type", rt_name)]);
     let resp = client
         .get(&url)
         .header("accept", "application/dns-json")
+        .timeout(timeout)
         .send()
         .await
         .map_err(|e| format!("DoH JSON 请求失败: {e}"))?;
@@ -139,6 +149,7 @@ async fn try_tencent_httpdns(
     base_url: &str,
     domain: &str,
     rt_name: &str,
+    timeout: Duration,
 ) -> Result<Vec<RecordEntry>, String> {
     // 腾讯私有 HTTPDNS 仅支持 A/AAAA，其他类型直接返回空
     if rt_name != "A" && rt_name != "AAAA" {
@@ -147,6 +158,7 @@ async fn try_tencent_httpdns(
     let url = build_url(base_url, &[("dn", domain), ("type", rt_name)]);
     let resp = client
         .get(&url)
+        .timeout(timeout)
         .send()
         .await
         .map_err(|e| format!("腾讯 HTTPDNS 请求失败: {e}"))?;
@@ -195,7 +207,7 @@ fn url_encode(s: &str) -> String {
                 out.push(b as char);
             }
             _ => {
-                out.push_str(&format!("%{:02X}", b));
+                let _ = write!(out, "%{b:02X}");
             }
         }
     }

@@ -251,10 +251,11 @@ fn build_target(
 
     // IDN Punycode 转码
     let (domain, display_domain) = if is_ascii(&trimmed) {
-        (trimmed.clone(), trimmed.clone())
+        let display = trimmed.clone();
+        (trimmed, display)
     } else {
         let ascii = idna::domain_to_ascii(&trimmed).unwrap_or_else(|_| trimmed.clone());
-        (ascii, trimmed.clone())
+        (ascii, trimmed)
     };
 
     if !domain.contains('.') && !domain.contains(':') {
@@ -285,8 +286,7 @@ fn extract_domain(input: &str) -> String {
     let input = input.trim();
 
     // mailto: 特殊处理（url crate 不解析 mailto 的 host）
-    if input.starts_with("mailto:") {
-        let rest = &input[7..];
+    if let Some(rest) = input.strip_prefix("mailto:") {
         if let Some(idx) = rest.rfind('@') {
             return rest[idx + 1..]
                 .split('?')
@@ -299,10 +299,10 @@ fn extract_domain(input: &str) -> String {
     }
 
     // 尝试用 url crate 解析
-    if let Ok(url) = url::Url::parse(input) {
-        if let Some(host) = url.host_str() {
-            return host.to_string();
-        }
+    if let Ok(url) = url::Url::parse(input)
+        && let Some(host) = url.host_str()
+    {
+        return host.to_string();
     }
 
     // url crate 无法解析（无 scheme），尝试加 https:// 再解析
@@ -341,15 +341,15 @@ fn reverse_arpa(ip: &IpAddr) -> String {
             format!("{}.{}.{}.{}.in-addr.arpa", o[3], o[2], o[1], o[0])
         }
         IpAddr::V6(v6) => {
-            let s = v6.octets();
-            let mut hex = String::with_capacity(32);
-            for b in s {
-                use std::fmt::Write;
-                write!(&mut hex, "{b:02x}").unwrap();
+            let mut out = String::with_capacity(72);
+            for &b in v6.octets().iter().rev() {
+                out.push(char::from_digit((b & 0x0F) as u32, 16).unwrap_or('0'));
+                out.push('.');
+                out.push(char::from_digit((b >> 4) as u32, 16).unwrap_or('0'));
+                out.push('.');
             }
-            let nibbles: Vec<char> = hex.chars().rev().collect();
-            let parts: Vec<String> = nibbles.iter().map(|c| c.to_string()).collect();
-            format!("{}.ip6.arpa", parts.join("."))
+            out.push_str("ip6.arpa");
+            out
         }
     }
 }

@@ -2,7 +2,7 @@
 
 English | [中文](README.md)
 
-A command-line DNS tool that queries all record types from multiple servers concurrently, written in Rust.
+v0.4.0 — A command-line DNS tool that queries all record types from multiple servers concurrently, plus a high-speed cross-platform streaming DNS scanner, written in Rust.
 
 Repo: https://github.com/ejfkdev/dns
 
@@ -194,6 +194,94 @@ cat domains.txt | dns A --merge    # Read domains from pipe + merge
 cat domains.txt | dns --csv        # Read domains from pipe + CSV output
 cat domains.txt | dns --json       # Read domains from pipe + JSON output
 ```
+
+## High-Speed Scanner Subcommand `dns scan`
+
+`dns scan` is a built-in **high-performance cross-platform streaming DNS scanner / subdomain enumerator** (native batch kernel I/O on Linux / macOS / Windows — no Npcap, no root/Admin required).
+
+```sh
+# Stream 10M+ domains querying NS (O(1) memory) into JSONL in real time
+dns scan NS -d 10m_domains.txt -r resolvers.txt -o ns.jsonl
+
+# Subdomain brute-force + apex probe (multi-level wildcard filtering auto-enabled)
+dns scan -w dict.txt example.com --include-apex -o subs.jsonl
+
+# {} and FUZZ placeholders (any position, multiple allowed)
+dns scan -w dict.txt "a.{}.b.com" -o hits.csv
+dns scan -w dict.txt "api-FUZZ.prod.b.com" --include-apex
+
+# One record per line / values only / streaming dedup
+dns scan A AAAA -d targets.txt -o ips.txt --values-only -1 -u
+```
+
+### Custom Output Fields `--fields`
+
+All three formats (plain / csv / jsonl) render exactly the field list you give, **order = output order**:
+
+```sh
+dns scan --list-fields                                  # show all available fields
+dns scan NS -d domains.txt --fields domain,values       # domain + values
+dns scan NS -d domains.txt --fields values              # values only, no domain
+dns scan NS -d domains.txt --fields domain              # domain only
+dns scan NS -d domains.txt --fields domain,type,ttl,values,resolver
+dns scan A  -d domains.txt --jsonl --fields domain,values,ttl,rcode
+dns scan NS -d domains.txt --csv --fields domain,values --sep ';'
+```
+
+Available fields: `domain` `type` `value` `values` `ttl` `cname` `rcode` `resolver` `count`
+(`value` singular auto-switches to one-record-per-line; `values` plural keeps same-line grouping).
+Without `--fields`, behaviour is identical to the legacy `--values-only` / `--domains-only` / `--show-type` / `--ttl` flags.
+
+### Smart Rate Limiting: `--rate` / `-b` Are Ceilings Only
+
+```sh
+dns scan -d roots.txt -w dict.txt --rate 50k -b 20Mbps -o live.jsonl
+```
+
+`--rate` (packets/sec) and `-b/--up-rate` (upstream bandwidth, measured on real wire frames including Ethernet+IP+UDP headers) are **hard ceilings, never targets**.
+A global auto governor only ever runs *below* them, cutting only on clear congestion: kernel send-queue saturation, resolver rate limiting (`SERVFAIL`/`REFUSED`/`NOTIMP`), or loss significantly above the learned rate-independent baseline.
+`--no-auto-rate` disables the governor (the two flags then act as fixed rates).
+
+### Live Control `dns scan ctl`
+
+```sh
+dns scan -d roots.txt -w dict.txt --control --keep-alive -o live.jsonl   # terminal 1
+
+dns scan ctl status                                  # terminal 2: live progress / QPS / upstream Mbps / governor state
+dns scan ctl add-targets newcorp.com -f more.txt    # live-add targets (expanded x all known words)
+dns scan ctl add-words k8s-admin -f words.txt       # live-add words (orthogonal backfill over all known targets)
+dns scan ctl add-resolvers 9.9.9.9 -f dns.txt       # live-add DNS servers (auto-scrubbed)
+dns scan ctl add-types AAAA TXT                     # live-add record types
+dns scan ctl rate --rate 10k --up-rate 5Mbps -c 4096  # hot-tune rate / bandwidth / concurrency
+dns scan ctl pause | resume | stop                  # pause / resume / drain and exit
+```
+
+Or use `--watch-files` and simply append to the original files (`echo xxx >> targets.txt` triggers incremental scanning).
+
+### AI Agent / Automation
+
+```sh
+dns --agent-help            # machine-readable JSON: subcommand index + how to fetch each detailed help
+dns scan --agent-help       # full options / output fields / examples for scan (options auto-introspected from clap)
+dns scan ctl --agent-help   # all ctl subcommands and options
+```
+
+### Cross-Platform I/O Backends (3-tier automatic fallback)
+
+| Tier | Condition | Implementation |
+| :--- | :--- | :--- |
+| Privileged boost | root / `CAP_NET_ADMIN` / Windows admin | raise `RLIMIT_NOFILE`, Linux `SO_RCVBUFFORCE` 16 MB socket buffers |
+| Native batch (default) | no privileges needed | Linux `sendmmsg`/`recvmmsg`, macOS `sendmsg_x`/`recvmsg_x`, Windows Winsock RIO |
+| Portable fallback | `--io-mode portable` or syscalls restricted | `mio` non-blocking drain loop (seamless auto-downgrade on `ENOSYS`/`EPERM`) |
+
+### Subcommands
+
+| Subcommand | Description | Detailed help |
+| :--- | :--- | :--- |
+| `scan` (alias `brute`) | High-speed streaming DNS scan / subdomain enumeration | `dns scan -h` |
+| `scan ctl` | Live-control a running scan task | `dns scan ctl -h` |
+| `serve` | HTTP REST API + OpenAPI | `dns serve --help` |
+| `mcp` | MCP tool server (for AI clients) | `dns mcp --help` |
 
 ### Special Keywords (distinct from RFC record types)
 
