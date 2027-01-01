@@ -162,12 +162,8 @@ jobs:
           fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-
+      # 必须在 download-artifact 之前 checkout：actions/checkout 默认会 git clean 工作区，
+      # 放在后面会把已下载到 artifacts/ 的产物清空，导致 release 上传不到任何文件。
       # 附注 tag 的消息即手写的 release notes；默认 action 不会用它，这里显式取出。
       - name: Checkout (for annotated tag message)
         if: startsWith(github.ref, 'refs/tags/')
@@ -180,11 +176,20 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
+          # actions/checkout 会把 tag 重新指向 commit（导致本地变成轻量 tag，丢失附注消息），
+          # 这里从远端强制重新拉取附注 tag 对象。
+          git fetch -q --force --no-tags origin "+refs/tags/${TAG}:refs/tags/${TAG}"
           {
             echo 'body<<DNS_TAG_NOTES_EOF'
             git tag -l --format='%(contents)' "$TAG"
             echo 'DNS_TAG_NOTES_EOF'
           } >> "$GITHUB_OUTPUT"
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
