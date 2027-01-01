@@ -157,6 +157,10 @@ pub fn print_zh() {
             "自定义输出字段（顺序即输出顺序）",
         ),
         (
+            "dns scan -W 'api,www;dev|mail' example.com --include-apex",
+            "行内字面量字典词条（逗号/分号/竖线/空格/Tab/换行分隔）",
+        ),
+        (
             "dns scan --list-fields",
             "列出全部可用输出字段及说明",
         ),
@@ -355,6 +359,10 @@ pub fn print_en() {
         (
             "dns scan NS -d domains.txt --fields domain,values",
             "Custom output fields (order = output order)",
+        ),
+        (
+            "dns scan -W 'api,www;dev|mail' example.com --include-apex",
+            "Inline literal words (comma/semicolon/pipe/space/Tab/newline separated)",
         ),
         (
             "dns scan --list-fields",
@@ -588,12 +596,14 @@ pub fn agent_help_json() -> serde_json::Value {
                 "machine_help": "dns scan --agent-help",
                 "capabilities": [
                     "stream 10M+ domain lists with O(1) memory",
-                    "subdomain brute-force via -w wordlist",
+                    "subdomain brute-force via -w wordlist file",
+                    "inline literal words via -W/--words (comma/semicolon/pipe/space/Tab/newline separated)",
                     "{} and FUZZ placeholders (e.g. \"a.{}.b.com\")",
                     "--include-apex to also probe the apex domain",
                     "multi-type queries (e.g. NS, or A,AAAA,MX)",
                     "multi-level wildcard filtering with dangling-CNAME preservation",
                     "streaming output: plain / jsonl / csv, custom fields via --fields",
+                    "result arrays sorted ASCII ascending by default (--no-sort to disable)",
                     "dual rate ceilings (--rate PPS, -b/--up-rate bandwidth) with auto governor",
                     "live control via --control + `dns scan ctl`",
                     "native batch I/O on Linux (sendmmsg), macOS (sendmsg_x), Windows (Winsock RIO), with unprivileged fallback"

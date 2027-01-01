@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 中文
 
-v0.4.0 — 向多个 DNS 服务器并发查询所有记录类型并汇总的命令行工具 + 高速跨平台流式 DNS 扫描器，用 Rust 编写。
+v0.5.0 — 向多个 DNS 服务器并发查询所有记录类型并汇总的命令行工具 + 高速跨平台流式 DNS 扫描器，用 Rust 编写。
 
 仓库：https://github.com/ejfkdev/dns
 
@@ -206,6 +206,10 @@ dns scan NS -d 10m_domains.txt -r resolvers.txt -o ns.jsonl
 # 子域名爆破 + 同时探测主域名本身（自动开启多级泛解析过滤）
 dns scan -w dict.txt example.com --include-apex -o subs.jsonl
 
+# 行内字面量字典（-W/--words：逗号/分号/竖线/空格/Tab/换行/回车分隔，自动 trim 去重）
+dns scan -W 'api,www;dev|mail' example.com --include-apex
+dns scan -W ' a\nb,c d.app|e;f' example.com
+
 # {} 与 FUZZ 占位符（任意位置、可多个）
 dns scan -w dict.txt "a.{}.b.com" -o hits.csv
 dns scan -w dict.txt "api-FUZZ.prod.b.com" --include-apex
@@ -231,6 +235,10 @@ dns scan NS -d domains.txt --csv --fields domain,values --sep ';'
 可用字段：`domain` `type` `value` `values` `ttl` `cname` `rcode` `resolver` `count`
 （`value` 单数会自动切换为「一行一个结果」；`values` 复数保持同行聚合）。
 不指定 `--fields` 时行为与旧版开关（`--values-only` / `--domains-only` / `--show-type` / `--ttl`）完全一致。
+
+### 结果排序（默认开启）
+
+所有输出格式（plain / csv / jsonl）中的结果数组默认按 **ASCII 升序** 排序：多 NS、多 IP、CNAME 链等都会排序（例如 `ns1.myhostadmin.net` 会排在 `ns2.myhostadmin.net` 前面）；`-1` 一行一条模式的行顺序同样按排序后的顺序展开。需要保留解析器原始返回顺序时加 `--no-sort`。
 
 ### 智能限速：`--rate` / `-b` 只是上限
 

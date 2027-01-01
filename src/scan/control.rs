@@ -666,6 +666,13 @@ pub fn run_dynamic_feeder(
             }
         }
     }
+    for w in &init_cfg.inline_words {
+        if let Some(norm) = CompactWordlist::normalize_word(w)
+            && seen_words.insert(norm.clone())
+        {
+            words.push_word_str(&norm);
+        }
+    }
     for wpath in &init_cfg.wordlist_files {
         if wpath == "-" {
             let reader = BufReader::with_capacity(256 * 1024, std::io::stdin());

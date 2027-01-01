@@ -229,6 +229,8 @@ pub struct ScanOutputConfig {
     pub csv_header: bool,
     /// 是否对纯结果行做全局流式去重（`--unique`）
     pub unique_lines: bool,
+    /// 是否按 ASCII 升序对结果数组排序（默认开启，`--no-sort` 关闭）
+    pub sort_values: bool,
 }
 
 /// 单条扫描命中事件。
@@ -421,12 +423,15 @@ pub fn run_streaming_writer(rx: Receiver<ScanHit>, cfg: ScanOutputConfig) -> Res
 }
 
 /// 把单个字段按纯文本写入 `out`（Plain 模式使用）。
+#[allow(clippy::too_many_arguments)]
 #[inline]
 fn write_field_text(
     out: &mut String,
     f: OutputField,
     hit: &ScanHit,
     rec: Option<&ParsedRecord>,
+    records: &[&ParsedRecord],
+    cnames: &[&str],
     value_sep: &str,
 ) {
     match f {
@@ -438,7 +443,7 @@ fn write_field_text(
         OutputField::Value | OutputField::Values => match rec {
             Some(r) => out.push_str(&r.value),
             None => {
-                for (i, r) in hit.packet.records.iter().enumerate() {
+                for (i, r) in records.iter().enumerate() {
                     if i > 0 {
                         out.push_str(value_sep);
                     }
@@ -447,11 +452,11 @@ fn write_field_text(
             }
         },
         OutputField::Ttl => {
-            let ttl = rec.map_or(hit.packet.records[0].ttl, |r| r.ttl);
+            let ttl = rec.map_or(records[0].ttl, |r| r.ttl);
             let _ = write!(out, "{ttl}");
         }
         OutputField::Cname => {
-            for (i, c) in hit.packet.cname_chain.iter().enumerate() {
+            for (i, c) in cnames.iter().enumerate() {
                 if i > 0 {
                     out.push_str(value_sep);
                 }
@@ -463,7 +468,7 @@ fn write_field_text(
             let _ = write!(out, "{}", hit.resolver);
         }
         OutputField::Count => {
-            let _ = write!(out, "{}", hit.packet.records.len());
+            let _ = write!(out, "{}", records.len());
         }
     }
 }
@@ -489,17 +494,20 @@ fn push_json_string(out: &mut String, s: &str) {
 }
 
 /// 把单个字段按 JSON 键值对追加到 `out`（JSONL 模式使用）。
+#[allow(clippy::too_many_arguments)]
 #[inline]
 fn write_field_json(
     out: &mut String,
     f: OutputField,
     hit: &ScanHit,
     rec: Option<&ParsedRecord>,
+    records: &[&ParsedRecord],
+    cnames: &[&str],
     value_sep: &str,
     first: &mut bool,
 ) {
     // 空 CNAME 链不输出该键（与旧版行为一致）
-    if f == OutputField::Cname && hit.packet.cname_chain.is_empty() {
+    if f == OutputField::Cname && cnames.is_empty() {
         return;
     }
 
@@ -523,7 +531,7 @@ fn write_field_json(
         }
         OutputField::Value => match rec {
             Some(r) => push_json_string(out, &r.value),
-            None => push_json_string(out, &hit.packet.records[0].value),
+            None => push_json_string(out, &records[0].value),
         },
         OutputField::Values => {
             if is_single_value {
@@ -532,7 +540,7 @@ fn write_field_json(
                 }
             } else {
                 out.push('[');
-                for (i, r) in hit.packet.records.iter().enumerate() {
+                for (i, r) in records.iter().enumerate() {
                     if i > 0 {
                         out.push(',');
                     }
@@ -542,13 +550,13 @@ fn write_field_json(
             }
         }
         OutputField::Ttl => {
-            let ttl = rec.map_or(hit.packet.records[0].ttl, |r| r.ttl);
+            let ttl = rec.map_or(records[0].ttl, |r| r.ttl);
             let _ = write!(out, "{ttl}");
         }
         OutputField::Cname => {
             let _ = value_sep; // JSON 数组不使用分隔符
             out.push('[');
-            for (i, c) in hit.packet.cname_chain.iter().enumerate() {
+            for (i, c) in cnames.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -563,7 +571,7 @@ fn write_field_json(
             push_json_string(out, &tmp);
         }
         OutputField::Count => {
-            let _ = write!(out, "{}", hit.packet.records.len());
+            let _ = write!(out, "{}", records.len());
         }
     }
 }
@@ -584,9 +592,21 @@ pub fn format_and_emit_hit(
     let (fields, per_record) = resolve_fields(cfg);
     let mut count = 0u64;
 
+    // 按 ASCII 升序排序结果数组（默认开启；`--no-sort` 保持原始顺序）
+    let mut records: Vec<&ParsedRecord> = hit.packet.records.iter().collect();
+    let mut cnames: Vec<&str> = hit.packet.cname_chain.iter().map(|s| s.as_str()).collect();
+    if cfg.sort_values {
+        records.sort_by(|a, b| {
+            a.value
+                .cmp(&b.value)
+                .then_with(|| a.rtype.cmp(&b.rtype))
+        });
+        cnames.sort_unstable();
+    }
+
     // 一行一条时按记录展开，否则整包输出一行
     let rows: Vec<Option<&ParsedRecord>> = if per_record {
-        hit.packet.records.iter().map(Some).collect()
+        records.iter().map(|r| Some(*r)).collect()
     } else {
         vec![None]
     };
@@ -599,7 +619,7 @@ pub fn format_and_emit_hit(
                     if i > 0 {
                         buf.push_str(&cfg.field_sep);
                     }
-                    write_field_text(buf, *f, hit, rec, &cfg.value_sep);
+                    write_field_text(buf, *f, hit, rec, &records, &cnames, &cfg.value_sep);
                 }
             }
             ScanFormat::Csv => {
@@ -608,7 +628,7 @@ pub fn format_and_emit_hit(
                         buf.push(',');
                     }
                     scratch.clear();
-                    write_field_text(scratch, *f, hit, rec, &cfg.value_sep);
+                    write_field_text(scratch, *f, hit, rec, &records, &cnames, &cfg.value_sep);
                     push_csv_field(buf, scratch);
                 }
             }
@@ -616,7 +636,16 @@ pub fn format_and_emit_hit(
                 buf.push('{');
                 let mut first = true;
                 for f in &fields {
-                    write_field_json(buf, *f, hit, rec, &cfg.value_sep, &mut first);
+                    write_field_json(
+                        buf,
+                        *f,
+                        hit,
+                        rec,
+                        &records,
+                        &cnames,
+                        &cfg.value_sep,
+                        &mut first,
+                    );
                 }
                 buf.push('}');
             }
@@ -726,6 +755,7 @@ mod tests {
             show_ttl: false,
             csv_header: true,
             unique_lines: false,
+            sort_values: true,
         }
     }
 
@@ -929,5 +959,84 @@ mod tests {
         cfg2.fields = Some(vec![OutputField::Domain, OutputField::Values]);
         let (_, per_record2) = resolve_fields(&cfg2);
         assert!(!per_record2, "values 字段应保持同行聚合");
+    }
+    fn unsorted_hit() -> ScanHit {
+        ScanHit {
+            domain: "13rh-68.website".to_string(),
+            qtype: TYPE_NS,
+            resolver: "8.8.8.8:53".parse().unwrap(),
+            packet: ParsedPacket {
+                rcode: RCODE_NOERROR,
+                aa: false,
+                records: smallvec![
+                    ParsedRecord {
+                        rtype: TYPE_NS,
+                        ttl: 3600,
+                        value: "ns2.myhostadmin.net".to_string(),
+                    },
+                    ParsedRecord {
+                        rtype: TYPE_NS,
+                        ttl: 3600,
+                        value: "ns1.myhostadmin.net".to_string(),
+                    },
+                ],
+                cname_chain: smallvec!["z.example.com".to_string(), "a.example.com".to_string()],
+            },
+        }
+    }
+
+    #[test]
+    fn test_results_sorted_by_ascii_by_default() {
+        let hit = unsorted_hit();
+
+        // Plain 同行逗号分隔 → ns1 在 ns2 前
+        assert_eq!(
+            emit(&hit, &base_cfg()),
+            vec!["13rh-68.website\tns1.myhostadmin.net,ns2.myhostadmin.net"]
+        );
+
+        // Plain 一行一个结果 → 行顺序也按排序后展开
+        let mut cfg = base_cfg();
+        cfg.row_mode = RowMode::OnePerLine;
+        assert_eq!(
+            emit(&hit, &cfg),
+            vec![
+                "13rh-68.website\tns1.myhostadmin.net",
+                "13rh-68.website\tns2.myhostadmin.net"
+            ]
+        );
+
+        // 只输出结果
+        let mut cfg = base_cfg();
+        cfg.content_mode = ContentMode::ValuesOnly;
+        assert_eq!(
+            emit(&hit, &cfg),
+            vec!["ns1.myhostadmin.net,ns2.myhostadmin.net"]
+        );
+
+        // CSV 聚合字段
+        let mut cfg = base_cfg();
+        cfg.format = ScanFormat::Csv;
+        assert_eq!(
+            emit(&hit, &cfg),
+            vec!["13rh-68.website,NS,\"ns1.myhostadmin.net,ns2.myhostadmin.net\",3600"]
+        );
+
+        // JSONL 数组与 cname 数组
+        let mut cfg = base_cfg();
+        cfg.format = ScanFormat::Jsonl;
+        cfg.fields = Some(vec![OutputField::Domain, OutputField::Values, OutputField::Cname]);
+        assert_eq!(
+            emit(&hit, &cfg),
+            vec!["{\"domain\":\"13rh-68.website\",\"records\":[\"ns1.myhostadmin.net\",\"ns2.myhostadmin.net\"],\"cname\":[\"a.example.com\",\"z.example.com\"]}"]
+        );
+
+        // --no-sort 保留原始顺序
+        let mut cfg = base_cfg();
+        cfg.sort_values = false;
+        assert_eq!(
+            emit(&hit, &cfg),
+            vec!["13rh-68.website\tns2.myhostadmin.net,ns1.myhostadmin.net"]
+        );
     }
 }

@@ -2,7 +2,7 @@
 
 English | [中文](README.md)
 
-v0.4.0 — A command-line DNS tool that queries all record types from multiple servers concurrently, plus a high-speed cross-platform streaming DNS scanner, written in Rust.
+v0.5.0 — A command-line DNS tool that queries all record types from multiple servers concurrently, plus a high-speed cross-platform streaming DNS scanner, written in Rust.
 
 Repo: https://github.com/ejfkdev/dns
 
@@ -206,6 +206,10 @@ dns scan NS -d 10m_domains.txt -r resolvers.txt -o ns.jsonl
 # Subdomain brute-force + apex probe (multi-level wildcard filtering auto-enabled)
 dns scan -w dict.txt example.com --include-apex -o subs.jsonl
 
+# Inline literal words (-W/--words: comma/semicolon/pipe/space/Tab/newline/CR separated, trimmed & deduped)
+dns scan -W 'api,www;dev|mail' example.com --include-apex
+dns scan -W ' a\nb,c d.app|e;f' example.com
+
 # {} and FUZZ placeholders (any position, multiple allowed)
 dns scan -w dict.txt "a.{}.b.com" -o hits.csv
 dns scan -w dict.txt "api-FUZZ.prod.b.com" --include-apex
@@ -231,6 +235,10 @@ dns scan NS -d domains.txt --csv --fields domain,values --sep ';'
 Available fields: `domain` `type` `value` `values` `ttl` `cname` `rcode` `resolver` `count`
 (`value` singular auto-switches to one-record-per-line; `values` plural keeps same-line grouping).
 Without `--fields`, behaviour is identical to the legacy `--values-only` / `--domains-only` / `--show-type` / `--ttl` flags.
+
+### Result Sorting (enabled by default)
+
+Result arrays in all output formats (plain / csv / jsonl) are sorted **ASCII ascending** by default — multiple NS, multiple IPs, CNAME chains are all sorted (e.g. `ns1.myhostadmin.net` comes before `ns2.myhostadmin.net`); one-record-per-line (`-1`) expands in sorted order too. Use `--no-sort` to keep the resolver's original order.
 
 ### Smart Rate Limiting: `--rate` / `-b` Are Ceilings Only
 

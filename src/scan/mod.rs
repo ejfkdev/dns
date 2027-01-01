@@ -33,7 +33,7 @@ use crate::record_types;
 use crate::servers;
 
 use self::engine::{ScanEngineConfig, ScanSummary, execute_scan};
-use self::input::{TargetGenConfig, load_resolvers, load_trusted_resolvers};
+use self::input::{TargetGenConfig, load_resolvers, load_trusted_resolvers, parse_inline_words};
 use self::io::IoMode;
 use self::output::{ContentMode, OutputField, RowMode, ScanFormat, ScanOutputConfig};
 use self::wildcard::scrub_public_resolvers;
@@ -57,6 +57,17 @@ pub struct ScanCliArgs {
     /// 字典文件（用于子域名爆破或替换 `{}` / `FUZZ` 占位符，`-` 读 stdin，可多次指定）
     #[arg(short = 'w', long = "wordlist", value_name = "FILE")]
     pub wordlist: Vec<String>,
+
+    /// 行内字面量字典词条（可多次传入）。支持英文逗号 `,`、分号 `;`、竖线 `|`、空格、Tab、
+    /// 换行、回车以及字面量 `\n`/`\r`/`\t` 作为分隔符，自动 trim 并去重。
+    /// 例：`-W 'api,www;dev|mail test.example.com'`
+    #[arg(
+        short = 'W',
+        long = "words",
+        visible_alias = "inline-words",
+        value_name = "WORDS"
+    )]
+    pub words: Vec<String>,
 
     /// 使用内置高频子域名字典
     #[arg(long = "builtin-words")]
@@ -149,6 +160,10 @@ pub struct ScanCliArgs {
     /// 流式输出行去重（常用于 `--values-only -1 --unique` 提取全网唯一 NS/IP）
     #[arg(short = 'u', long = "unique")]
     pub unique: bool,
+
+    /// 不对输出结果数组排序（默认按 ASCII 升序排序，如 `ns1` 在 `ns2` 前、IP 按字典序）
+    #[arg(long = "no-sort")]
+    pub no_sort: bool,
 
     /// 自定义输出字段（逗号分隔，顺序即输出顺序）。
     /// 可用字段: domain, type, value, values, ttl, cname, rcode, resolver, count
@@ -492,6 +507,7 @@ pub fn run_scan_cli(cli: ScanCliArgs) -> Result<ScanSummary> {
     }
 
     let qtypes = parse_qtypes(&cli.rtypes, &pos_types)?;
+    let inline_words = parse_inline_words(&cli.words);
     let max_pps = parse_rate_pps(&cli.rate)?;
     let max_up_bps = control::parse_bandwidth_bytes_per_sec(&cli.up_rate)?;
 
@@ -552,6 +568,7 @@ pub fn run_scan_cli(cli: ScanCliArgs) -> Result<ScanSummary> {
 
     // 2. 智能判定泛解析过滤与可信复核默认策略
     let has_subdomain_expansion = !cli.wordlist.is_empty()
+        || !inline_words.is_empty()
         || cli.builtin_words
         || inline_targets
             .iter()
@@ -632,6 +649,7 @@ pub fn run_scan_cli(cli: ScanCliArgs) -> Result<ScanSummary> {
         show_ttl: cli.ttl,
         csv_header: !cli.no_csv_header,
         unique_lines: cli.unique,
+        sort_values: !cli.no_sort,
     };
 
     let initial_resolver_files = cli.resolvers.clone();
@@ -640,6 +658,7 @@ pub fn run_scan_cli(cli: ScanCliArgs) -> Result<ScanSummary> {
         domain_files: cli.domains,
         read_stdin_targets,
         wordlist_files: cli.wordlist,
+        inline_words,
         use_builtin_wordlist: cli.builtin_words,
         include_apex: cli.include_apex,
         tag_zone_for_plain_list: wildcard_filter && !has_subdomain_expansion,
@@ -726,6 +745,14 @@ pub fn print_scan_help_zh() {
             "使用内置高频子域名字典快速枚举",
         ),
         (
+            "dns scan -W 'api,www;dev|mail' example.com --include-apex",
+            "行内字面量字典（逗号/分号/竖线/空格/Tab/换行分隔，自动 trim 去重）",
+        ),
+        (
+            "dns scan NS -d targets.txt --no-sort",
+            "关闭结果排序，保留原始顺序（默认按 ASCII 升序，如 ns1 在 ns2 前）",
+        ),
+        (
             "dns scan -d roots.txt -w dict.txt --rate 50k -b 20Mbps --control --keep-alive -o live.jsonl",
             "限制 50k PPS + 20Mbps 上行带宽，开启常驻控制端口随时热加目标/字典",
         ),
@@ -747,6 +774,8 @@ pub fn print_scan_help_zh() {
     println!("\x1b[1m输入与目标选项\x1b[0m:");
     println!("  -d, --domains <FILE>          目标域名或模板列表文件（支持 10M+ 行流式读取，`-` 读 stdin）");
     println!("  -w, --wordlist <FILE>         子域名字典文件（自动替换 `{{}}` / `FUZZ` 或拼接前缀）");
+    println!("  -W, --words <WORDS>           行内字面量字典词条（可多次传入；支持 `,` `;` `|` 空格 Tab 换行回车及字面量 `\\n`/`\\r`/`\\t` 分隔，自动 trim 去重）");
+    println!("                               例: `-W 'api,www;dev|mail'` 或 `-W ' a\\nb,c d.app|e;f'`");
     println!("      --builtin-words           使用内置精简高频子域名字典");
     println!("      --include-apex            子域名扫描时一并探测主域名本身（Apex）");
     println!("  -r, --resolvers <FILE>        DNS 服务器列表文件（大列表自动执行无劫持洗池）");
@@ -769,6 +798,7 @@ pub fn print_scan_help_zh() {
     println!("      --sep <STR>               同行多结果分隔符（默认 `,`）");
     println!("      --field-sep <STR>         Plain 模式下各字段之间的分隔符（默认 `\\t`）");
     println!("  -u, --unique                  对输出行做流式去重");
+    println!("      --no-sort                 不排序结果数组（默认按 ASCII 升序排序，如 ns1 在 ns2 前、多 IP 按字典序）");
     println!();
     println!("\x1b[1m泛解析、双维限速与长时动态调控选项\x1b[0m:");
     println!("      --wildcard / --no-wildcard       强制开启/关闭多级泛解析过滤（子域扫描默认自动开启）");
@@ -854,6 +884,14 @@ pub fn print_scan_help_en() {
             "dns scan --list-fields",
             "List all available output fields with descriptions",
         ),
+        (
+            "dns scan -W 'api,www;dev|mail' example.com --include-apex",
+            "Inline literal words (comma/semicolon/pipe/space/Tab/newline separated, trimmed & deduped)",
+        ),
+        (
+            "dns scan NS -d targets.txt --no-sort",
+            "Disable result sorting (default: ASCII ascending, e.g. ns1 before ns2)",
+        ),
     ];
     let max_w = examples.iter().map(|(c, _)| c.chars().count()).max().unwrap_or(0);
     for (cmd, desc) in &examples {
@@ -864,6 +902,8 @@ pub fn print_scan_help_en() {
     println!("\x1b[1mINPUT OPTIONS\x1b[0m:");
     println!("  -d, --domains <FILE>          Target domain/pattern list (streaming O(1) RAM, `-` for stdin)");
     println!("  -w, --wordlist <FILE>         Wordlist for subdomain brute-forcing or `{{}}` / `FUZZ` expansion");
+    println!("  -W, --words <WORDS>           Inline literal words (repeatable; split by `,` `;` `|` space Tab LF CR and literal `\\n`/`\\r`/`\\t`, trimmed & deduped)");
+    println!("                               e.g. `-W 'api,www;dev|mail'` or `-W ' a\\nb,c d.app|e;f'`");
     println!("      --builtin-words           Use built-in top subdomain wordlist");
     println!("      --include-apex            Also probe the main/apex domain itself");
     println!("  -r, --resolvers <FILE>        DNS resolver list file (auto-scrubs poisoned/dead servers)");
@@ -886,6 +926,7 @@ pub fn print_scan_help_en() {
     println!("      --sep <STR>               Multi-record delimiter in grouped mode (default `,`)");
     println!("      --field-sep <STR>         Column separator between fields in plain mode (default `\\t`)");
     println!("  -u, --unique                  Deduplicate emitted lines on the fly");
+    println!("      --no-sort                 Disable result sorting (default: ASCII ascending, e.g. ns1 before ns2, IPs lexicographic)");
     println!();
     println!("\x1b[1mWILDCARD, RATE-LIMIT & LIVE CONTROL OPTIONS\x1b[0m:");
     println!("      --wildcard / --no-wildcard       Enable/disable multi-level wildcard filtering");
@@ -936,6 +977,7 @@ pub fn scan_agent_help_json() -> serde_json::Value {
                 "dns scan A AAAA MX example.com",
                 "dns scan -w dict.txt \"a.{}.b.com\"",
                 "dns scan -w dict.txt example.com --include-apex",
+                "dns scan -W 'api,www;dev|mail' example.com --include-apex",
                 "dns scan example.com @223.5.5.5"
             ]
         }),
@@ -965,6 +1007,14 @@ pub fn scan_agent_help_json() -> serde_json::Value {
     );
 
     obj.insert(
+        "sorting".into(),
+        serde_json::json!({
+            "default": "Result arrays are sorted ASCII ascending by default (e.g. `ns1` before `ns2`, multiple IPs lexicographic, CNAME chain sorted). Applies to plain grouped, plain one-per-line, csv and jsonl.",
+            "disable_flag": "--no-sort",
+        }),
+    );
+
+    obj.insert(
         "rate_and_bandwidth".into(),
         serde_json::json!({
             "semantics": "--rate (PPS) and -b/--up-rate (wire bandwidth) are HARD CEILINGS, never targets. A global auto governor only ever runs BELOW them, cutting on kernel send-queue saturation, resolver rate limiting (SERVFAIL/REFUSED/NOTIMP), or loss significantly above the learned rate-independent baseline.",
@@ -985,7 +1035,9 @@ pub fn scan_agent_help_json() -> serde_json::Value {
             { "cmd": "dns scan NS -d domains.txt --fields domain,type,ttl,values,resolver", "why": "multi-column plain output" },
             { "cmd": "dns scan A -d domains.txt --jsonl --fields domain,values,ttl,rcode", "why": "JSONL with selected fields only" },
             { "cmd": "dns scan -d roots.txt -w dict.txt --rate 50k -b 20Mbps --control --keep-alive -o live.jsonl", "why": "rate ceilings + live control port + keep-alive idle" },
-            { "cmd": "dns scan -w dict.txt example.com --io-mode portable", "why": "force unprivileged portable I/O backend" }
+            { "cmd": "dns scan -w dict.txt example.com --io-mode portable", "why": "force unprivileged portable I/O backend" },
+            { "cmd": "dns scan -W 'api,www;dev|mail' example.com --include-apex", "why": "inline literal words (comma/semicolon/pipe/space/Tab/newline separated)" },
+            { "cmd": "dns scan NS -d domains.txt --no-sort", "why": "keep server order instead of default ASCII ascending sort" }
         ]),
     );
 

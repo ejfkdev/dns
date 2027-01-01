@@ -493,6 +493,8 @@ pub struct TargetGenConfig {
     pub read_stdin_targets: bool,
     /// 子域名字典文件列表（`-` 表示 stdin）
     pub wordlist_files: Vec<String>,
+    /// 行内字面量字典词条（`-W/--words`，已按分隔符切分、trim、小写去重）
+    pub inline_words: Vec<String>,
     /// 是否启用内置高频子域名字典
     pub use_builtin_wordlist: bool,
     /// 子域名扫描时是否同时探测主域名本身（Apex）
@@ -510,13 +512,74 @@ pub(crate) struct CompactWordlist {
     spans: Vec<(u32, u16)>,
 }
 
+/// 把单次 `-W/--words` 传入的行内字面量切分为多个字典词条。
+///
+/// 分隔符支持：英文逗号 `,`、分号 `;`、竖线 `|`、空格、Tab、换行、回车，
+/// 以及字面量转义序列 `\n` / `\r` / `\t`（便于 shell 单引号内书写）。
+/// 每项前后自动 trim，空项丢弃，统一小写并去重（保序）。
+pub fn split_inline_words(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut chars = raw.chars().peekable();
+
+    let flush = |cur: &mut String, out: &mut Vec<String>| {
+        if let Some(norm) = CompactWordlist::normalize_word(cur)
+            && !out.contains(&norm)
+        {
+            out.push(norm);
+        }
+        cur.clear();
+    };
+
+    while let Some(ch) = chars.next() {
+        let is_delim = match ch {
+            ',' | ';' | '|' | ' ' | '\t' | '\n' | '\r' => true,
+            '\\' => match chars.peek().copied() {
+                Some('n') | Some('r') | Some('t') => {
+                    chars.next();
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if is_delim {
+            flush(&mut cur, &mut out);
+        } else {
+            cur.push(ch);
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+/// 汇总多个 `-W/--words` 参数（每个参数内部再按分隔符切分），全局去重保序。
+pub fn parse_inline_words(raws: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in raws {
+        for word in split_inline_words(raw) {
+            if !out.contains(&word) {
+                out.push(word);
+            }
+        }
+    }
+    out
+}
+
 impl CompactWordlist {
-    pub(crate) fn load(files: &[String], use_builtin: bool) -> Result<Self> {
+    pub(crate) fn load(
+        files: &[String],
+        inline_words: &[String],
+        use_builtin: bool,
+    ) -> Result<Self> {
         let mut wl = Self::default();
         if use_builtin {
             for &w in BUILTIN_SUBDOMAIN_WORDS {
                 wl.push_word_str(w);
             }
+        }
+        for w in inline_words {
+            wl.push_word_str(w);
         }
         for path in files {
             let mut reader: Box<dyn BufRead> = if path == "-" {
@@ -607,7 +670,9 @@ pub fn stream_targets_into_channel(
     tx: Sender<Vec<DomainItem>>,
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<u64> {
-    let has_wordlist = !cfg.wordlist_files.is_empty() || cfg.use_builtin_wordlist;
+    let has_wordlist = !cfg.wordlist_files.is_empty()
+        || !cfg.inline_words.is_empty()
+        || cfg.use_builtin_wordlist;
     let mut batch = Vec::with_capacity(TASK_BATCH_SIZE);
     let mut total_emitted = 0u64;
 
@@ -635,7 +700,7 @@ pub fn stream_targets_into_channel(
             if let Some(d) = clean_target_line(raw) {
                 if d.contains("{}") || d.contains("FUZZ") {
                     bail!(
-                        "目标 `{d}` 包含占位符 `{{}}`/`FUZZ`，请通过 `-w/--wordlist <FILE>` 或 `--builtin-words` 指定字典"
+                        "目标 `{d}` 包含占位符 `{{}}`/`FUZZ`，请通过 `-w/--wordlist <FILE>`、`-W/--words <LIST>` 或 `--builtin-words` 指定字典"
                     );
                 }
                 let base_zone = if cfg.tag_zone_for_plain_list {
@@ -781,6 +846,17 @@ pub fn stream_targets_into_channel(
                         }
                     }
                 }
+                // 行内字面量词条（`-W/--words`）
+                for w in &cfg.inline_words {
+                    for pat in &buffered_patterns {
+                        if let Some(item) = pat.expand_word(w)
+                            && !(cfg.include_apex && item.is_apex)
+                            && !push_item(item)
+                        {
+                            return Ok(total_emitted);
+                        }
+                    }
+                }
                 for wpath in &cfg.wordlist_files {
                     let f = File::open(wpath)
                         .with_context(|| format!("读取字典文件失败: `{wpath}`"))?;
@@ -809,7 +885,8 @@ pub fn stream_targets_into_channel(
         }
 
         // 大规模目标流（或 stdin 字典）路径：加载紧凑词表，流式扫描千万级目标
-        let words = CompactWordlist::load(&cfg.wordlist_files, cfg.use_builtin_wordlist)?;
+        let words =
+            CompactWordlist::load(&cfg.wordlist_files, &cfg.inline_words, cfg.use_builtin_wordlist)?;
         if words.is_empty() {
             bail!("字典为空，无法展开子域名或占位符");
         }
@@ -894,5 +971,58 @@ mod tests {
         let at = p.expand_word("@").unwrap();
         assert_eq!(at.domain, "example.com");
         assert!(at.is_apex);
+    }
+    #[test]
+    fn test_split_inline_words_delimiters_and_trim() {
+        // 字面量 \n 转义序列 + 逗号/空格/竖线/分号
+        assert_eq!(
+            split_inline_words(" a\\nb,c d.app|e;f "),
+            vec!["a", "b", "c", "d.app", "e", "f"]
+        );
+        // 真实换行 / Tab / 回车 以及大小写去重
+        assert_eq!(
+            split_inline_words("www, WWW;api\n dev\tmail\rfoo|bar"),
+            vec!["www", "api", "dev", "mail", "foo", "bar"]
+        );
+        // 多个 -W 参数之间也去重保序
+        let raws = vec!["a,b".to_string(), "b,c".to_string()];
+        assert_eq!(parse_inline_words(&raws), vec!["a", "b", "c"]);
+        // 纯分隔符 / 空串不产生词条
+        assert!(split_inline_words(" , ; | \t \n ").is_empty());
+    }
+
+    #[test]
+    fn test_stream_targets_with_inline_words() {
+        let (tx, rx) = crossbeam_channel::bounded(8);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cfg = TargetGenConfig {
+            inline_targets: vec!["example.com".to_string()],
+            domain_files: vec![],
+            read_stdin_targets: false,
+            wordlist_files: vec![],
+            inline_words: parse_inline_words(&["api,www;dev|Mail".to_string()]),
+            use_builtin_wordlist: false,
+            include_apex: true,
+            tag_zone_for_plain_list: false,
+            only_ptr: false,
+        };
+        let total = stream_targets_into_channel(cfg, tx, stop).unwrap();
+        let mut got = Vec::new();
+        while let Ok(batch) = rx.try_recv() {
+            for item in batch {
+                got.push(item.domain);
+            }
+        }
+        assert_eq!(total, 5);
+        assert_eq!(got.len(), 5);
+        for expect in [
+            "example.com",
+            "api.example.com",
+            "www.example.com",
+            "dev.example.com",
+            "mail.example.com",
+        ] {
+            assert!(got.contains(&expect.to_string()), "missing {expect} in {got:?}");
+        }
     }
 }
