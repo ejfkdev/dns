@@ -162,11 +162,13 @@ Download from [Releases](https://github.com/ejfkdev/dns/releases) for your platf
 
 | Platform | File |
 |----------|------|
-| Linux x86_64 | `dns-v*-x86_64-unknown-linux-gnu` |
-| Linux arm64 | `dns-v*-aarch64-unknown-linux-gnu` |
-| macOS x86_64 | `dns-v*-x86_64-apple-darwin` |
-| macOS arm64 (Apple Silicon) | `dns-v*-aarch64-apple-darwin` |
-| Windows x86_64 | `dns-v*-x86_64-pc-windows-msvc.exe` |
+| Linux x86_64 | `dns-{version}-x86_64-unknown-linux-gnu` |
+| Linux arm64 | `dns-{version}-aarch64-unknown-linux-gnu` |
+| macOS x86_64 | `dns-{version}-x86_64-apple-darwin` |
+| macOS arm64 (Apple Silicon) | `dns-{version}-aarch64-apple-darwin` |
+| Windows x86_64 | `dns-{version}-x86_64-pc-windows-msvc.exe` |
+
+For example, v0.5.0 assets are named `dns-0.5.0-x86_64-unknown-linux-gnu` (the version in filenames has no `v` prefix).
 
 Binaries are stripped + UPX compressed for minimal size.
 
@@ -281,6 +283,20 @@ dns scan ctl --agent-help   # all ctl subcommands and options
 | Privileged boost | root / `CAP_NET_ADMIN` / Windows admin | raise `RLIMIT_NOFILE`, Linux `SO_RCVBUFFORCE` 16 MB socket buffers |
 | Native batch (default) | no privileges needed | Linux `sendmmsg`/`recvmmsg`, macOS `sendmsg_x`/`recvmsg_x`, Windows Winsock RIO |
 | Portable fallback | `--io-mode portable` or syscalls restricted | `mio` non-blocking drain loop (seamless auto-downgrade on `ENOSYS`/`EPERM`) |
+
+### `dns scan` Option Cheat Sheet
+
+Full list: `dns scan -h`; machine-readable: `dns scan --agent-help`.
+
+| Category | Options |
+| :--- | :--- |
+| Input | `-d/--domains <FILE>`, `-w/--wordlist <FILE>`, `-W/--words <LIST>` (inline words), `--builtin-words`, `--include-apex` |
+| Resolvers | `-r/--resolvers <FILE>`, `--server <ADDR>` (or `@8.8.8.8`), `--region global\|cn`, `--trusted-resolvers` |
+| Query | `-t/--type <TYPES>` (e.g. `A,AAAA,MX` / `NS`), `--edns0` (force EDNS0 on all types) |
+| Output | `-o/--output <FILE>`, `--jsonl`/`--csv`, `-F/--fields <LIST>`, `--list-fields`, `-1/--one-per-line`, `-s/--values-only`, `--domains-only`, `--no-sort`, `--sep <STR>`, `--field-sep <STR>`, `-u/--unique`, `--tee` |
+| Wildcard | Auto-enabled for subdomain scans; `--wildcard` / `--no-wildcard`, `--wildcard-tests <N>`, `--verify-trusted` / `--no-verify-trusted` |
+| Rate/perf | `--rate <PPS>`, `-b/--up-rate <BW>`, `--no-auto-rate`, `-c/--concurrency <N>`, `-T/--threads <N>`, `--timeout-ms <MS>`, `--retries <N>`, `--io-mode auto\|portable` |
+| Live control | `--control [ADDR]`, `--keep-alive`, `--watch-files`, `dns scan ctl ...` |
 
 ### Subcommands
 
@@ -445,15 +461,17 @@ From [Releases](https://github.com/ejfkdev/dns/releases):
 
 | Platform | File |
 |----------|------|
-| Linux x86_64 | `dns-v*-x86_64-unknown-linux-gnu` |
-| Linux arm64 | `dns-v*-aarch64-unknown-linux-gnu` |
-| macOS x86_64 | `dns-v*-x86_64-apple-darwin` |
-| macOS arm64 (Apple Silicon) | `dns-v*-aarch64-apple-darwin` |
-| Windows x86_64 | `dns-v*-x86_64-pc-windows-msvc.exe` |
+| Linux x86_64 | `dns-{version}-x86_64-unknown-linux-gnu` |
+| Linux arm64 | `dns-{version}-aarch64-unknown-linux-gnu` |
+| macOS x86_64 | `dns-{version}-x86_64-apple-darwin` |
+| macOS arm64 (Apple Silicon) | `dns-{version}-aarch64-apple-darwin` |
+| Windows x86_64 | `dns-{version}-x86_64-pc-windows-msvc.exe` |
+
+For example, v0.5.0 assets are named `dns-0.5.0-x86_64-unknown-linux-gnu` (the version in filenames has no `v` prefix).
 
 Binaries are stripped + UPX compressed for minimal size.
 
-Tagging (e.g. `v0.2.0`) triggers CI build and Release publish.
+Tagging (e.g. `v0.5.0`) triggers CI build and Release publish.
 
 ## Build from Source
 
@@ -464,7 +482,7 @@ cargo build --release
 cp target/release/dns ~/.local/bin/
 ```
 
-Release profile configured with LTO + strip + opt-level=z for minimal size.
+Release profile configured with LTO + strip + `opt-level=2` (balanced hot-path throughput and size).
 
 ## Dependencies
 
@@ -476,6 +494,7 @@ Release profile configured with LTO + strip + opt-level=z for minimal size.
 - [idna](https://crates.io/crates/idna) — Punycode conversion
 - [dirs](https://crates.io/crates/dirs) — System standard paths
 - [toml](https://crates.io/crates/toml) — Config file parsing
+- Scanner subsystem also uses: [mio](https://crates.io/crates/mio), [socket2](https://crates.io/crates/socket2), [libc](https://crates.io/crates/libc), [crossbeam-channel](https://crates.io/crates/crossbeam-channel), [parking_lot](https://crates.io/crates/parking_lot), [rustc-hash](https://crates.io/crates/rustc-hash), [smallvec](https://crates.io/crates/smallvec), [windows-sys](https://crates.io/crates/windows-sys) (Windows)
 
 ## License
 

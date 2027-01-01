@@ -162,11 +162,13 @@ cp target/release/dns ~/.local/bin/
 
 | 平台 | 文件 |
 |------|------|
-| Linux x86_64 | `dns-v*-x86_64-unknown-linux-gnu` |
-| Linux arm64 | `dns-v*-aarch64-unknown-linux-gnu` |
-| macOS x86_64 | `dns-v*-x86_64-apple-darwin` |
-| macOS arm64 (Apple Silicon) | `dns-v*-aarch64-apple-darwin` |
-| Windows x86_64 | `dns-v*-x86_64-pc-windows-msvc.exe` |
+| Linux x86_64 | `dns-{version}-x86_64-unknown-linux-gnu` |
+| Linux arm64 | `dns-{version}-aarch64-unknown-linux-gnu` |
+| macOS x86_64 | `dns-{version}-x86_64-apple-darwin` |
+| macOS arm64 (Apple Silicon) | `dns-{version}-aarch64-apple-darwin` |
+| Windows x86_64 | `dns-{version}-x86_64-pc-windows-msvc.exe` |
+
+例如 v0.5.0 的产物为 `dns-0.5.0-x86_64-unknown-linux-gnu`（文件名中版本号不含 `v` 前缀）。
 
 二进制已 strip 符号 + UPX 压缩，体积最小化。
 
@@ -281,6 +283,20 @@ dns scan ctl --agent-help   # ctl 的全部子命令与选项
 | 特权增强 | root / `CAP_NET_ADMIN` / Windows 管理员 | 抬高 `RLIMIT_NOFILE`、Linux `SO_RCVBUFFORCE` 16MB 套接字缓冲 |
 | 原生批量（默认） | 无需任何特权 | Linux `sendmmsg`/`recvmmsg`、macOS `sendmsg_x`/`recvmsg_x`、Windows Winsock RIO |
 | 通用兜底 | `--io-mode portable` 或系统调用受限 | `mio` 非阻塞循环排空（遇到 `ENOSYS`/`EPERM` 自动无感降级） |
+
+### `dns scan` 常用选项速查
+
+完整选项见 `dns scan -h`；机器可读版本见 `dns scan --agent-help`。
+
+| 类别 | 选项 |
+| :--- | :--- |
+| 输入 | `-d/--domains <FILE>`、`-w/--wordlist <FILE>`、`-W/--words <LIST>`（行内词条）、`--builtin-words`、`--include-apex` |
+| 解析器 | `-r/--resolvers <FILE>`、`--server <ADDR>`（或 `@8.8.8.8`）、`--region global\|cn`、`--trusted-resolvers` |
+| 查询 | `-t/--type <TYPES>`（如 `A,AAAA,MX` / `NS`）、`--edns0`（强制所有类型带 EDNS0） |
+| 输出 | `-o/--output <FILE>`、`--jsonl`/`--csv`、`-F/--fields <LIST>`、`--list-fields`、`-1/--one-per-line`、`-s/--values-only`、`--domains-only`、`--no-sort`、`--sep <STR>`、`--field-sep <STR>`、`-u/--unique`、`--tee` |
+| 泛解析 | 子域扫描默认开启；`--wildcard` / `--no-wildcard`、`--wildcard-tests <N>`、`--verify-trusted` / `--no-verify-trusted` |
+| 限速/性能 | `--rate <PPS>`、`-b/--up-rate <BW>`、`--no-auto-rate`、`-c/--concurrency <N>`、`-T/--threads <N>`、`--timeout-ms <MS>`、`--retries <N>`、`--io-mode auto\|portable` |
+| 动态控制 | `--control [ADDR]`、`--keep-alive`、`--watch-files`、`dns scan ctl ...` |
 
 ### 子命令
 
@@ -450,6 +466,7 @@ verbose = false       # 详细输出（默认 false）
 - [idna](https://crates.io/crates/idna) — Punycode 转码
 - [dirs](https://crates.io/crates/dirs) — 系统标准路径
 - [toml](https://crates.io/crates/toml) — 配置文件解析
+- 扫描子系统额外使用：[mio](https://crates.io/crates/mio)、[socket2](https://crates.io/crates/socket2)、[libc](https://crates.io/crates/libc)、[crossbeam-channel](https://crates.io/crates/crossbeam-channel)、[parking_lot](https://crates.io/crates/parking_lot)、[rustc-hash](https://crates.io/crates/rustc-hash)、[smallvec](https://crates.io/crates/smallvec)、[windows-sys](https://crates.io/crates/windows-sys)（Windows）
 
 ## 下载预编译二进制
 
@@ -457,15 +474,17 @@ verbose = false       # 详细输出（默认 false）
 
 | 平台 | 文件 |
 |------|------|
-| Linux x86_64 | `dns-v*-x86_64-unknown-linux-gnu` |
-| Linux arm64 | `dns-v*-aarch64-unknown-linux-gnu` |
-| macOS x86_64 | `dns-v*-x86_64-apple-darwin` |
-| macOS arm64 (Apple Silicon) | `dns-v*-aarch64-apple-darwin` |
-| Windows x86_64 | `dns-v*-x86_64-pc-windows-msvc.exe` |
+| Linux x86_64 | `dns-{version}-x86_64-unknown-linux-gnu` |
+| Linux arm64 | `dns-{version}-aarch64-unknown-linux-gnu` |
+| macOS x86_64 | `dns-{version}-x86_64-apple-darwin` |
+| macOS arm64 (Apple Silicon) | `dns-{version}-aarch64-apple-darwin` |
+| Windows x86_64 | `dns-{version}-x86_64-pc-windows-msvc.exe` |
+
+例如 v0.5.0 的产物为 `dns-0.5.0-x86_64-unknown-linux-gnu`（文件名中版本号不含 `v` 前缀）。
 
 二进制已 strip 符号 + UPX 压缩，体积最小化。
 
-打 tag（如 `v0.2.0`）自动触发 CI 构建并发布 Release。
+打 tag（如 `v0.5.0`）自动触发 CI 构建并发布 Release。
 
 ## 从源码编译
 
@@ -476,7 +495,7 @@ cargo build --release
 cp target/release/dns ~/.local/bin/
 ```
 
-Release profile 已配置 LTO + strip + opt-level=z 优化体积。
+Release profile 已配置 LTO + strip + `opt-level=2`（兼顾热路径吞吐与体积）。
 
 ## License
 
