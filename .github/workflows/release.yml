@@ -181,7 +181,10 @@ jobs:
           git fetch -q --force --no-tags origin "+refs/tags/${TAG}:refs/tags/${TAG}"
           {
             echo 'body<<DNS_TAG_NOTES_EOF'
-            git tag -l --format='%(contents)' "$TAG"
+            # %(contents:body) 取 tag 注释正文：自动排除 subject 行与 SSH/GPG 签名块
+            # （本机开启了 tag.gpgsign=true + gpg.format=ssh，%(contents) 会把
+            #  -----BEGIN SSH SIGNATURE----- 一并输出）。
+            git tag -l --format='%(contents:body)' "$TAG"
             echo 'DNS_TAG_NOTES_EOF'
           } >> "$GITHUB_OUTPUT"
 
